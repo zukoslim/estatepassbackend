@@ -1,0 +1,345 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================
+// ESTATES (each estate is a separate tenant)
+// ============================================
+model Estate {
+  id          String   @id @default(cuid())
+  name        String
+  address     String
+  city        String
+  state       String
+  country     String   @default("Nigeria")
+  code        String   @unique // short code e.g. "GREENVIEW01"
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  users             User[]
+  visitorPasses     VisitorPass[]
+  emergencyPasscodes EmergencyPasscode[]
+  entryLogs         EntryLog[]
+  panicAlerts       PanicAlert[]
+  forumPosts        ForumPost[]
+  syncKeys          OfflineSyncKey[]
+
+  @@map("estates")
+}
+
+// ============================================
+// USERS (residents, guards, admins, superadmin)
+// ============================================
+model User {
+  id             String    @id @default(cuid())
+  estateId       String?   // null for superadmin
+  firstName      String
+  lastName       String
+  email          String    @unique
+  phone          String
+  password       String    // bcrypt hashed
+  role           UserRole  @default(RESIDENT)
+  isFirstLogin   Boolean   @default(true)
+  isActive       Boolean   @default(true)
+  pushToken      String?   // for push notifications
+
+  // Resident-specific fields
+  unitNumber     String?
+  blockNumber    String?
+  houseAddress   String?
+  livingAlone    Boolean?  @default(true)
+  occupantCount  Int?      @default(1)
+
+  // Emergency contact
+  emergencyContactName  String?
+  emergencyContactPhone String?
+
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  createdBy      String?   // guard who onboarded this resident
+
+  // Relations
+  estate              Estate?             @relation(fields: [estateId], references: [id])
+  visitorPasses       VisitorPass[]
+  emergencyPasscodes  EmergencyPasscode[]
+  panicAlerts         PanicAlert[]
+  forumPosts          ForumPost[]
+  forumReplies        ForumReply[]
+  entryLogsAsGuard    EntryLog[]          @relation("GuardLogs")
+  sessions            Session[]
+  emergencyCodeLogs   EmergencyPasscodeLog[] @relation("EmergencyGuardLogs")
+
+  @@map("users")
+}
+
+enum UserRole {
+  SUPERADMIN
+  ADMIN       // CSO
+  GUARD
+  RESIDENT
+}
+
+// ============================================
+// SESSIONS (track JWT tokens / refresh tokens)
+// ============================================
+model Session {
+  id           String   @id @default(cuid())
+  userId       String
+  refreshToken String   @unique
+  deviceInfo   String?
+  ipAddress    String?
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+// ============================================
+// VISITOR PASSES
+// ============================================
+model VisitorPass {
+  id              String      @id @default(cuid())
+  estateId        String
+  residentId      String
+  visitorName     String
+  visitorPhone    String?
+  purposeOfVisit  String?
+  vehiclePlate    String?
+  expectedTime    DateTime?   // optional, informational only
+
+  qrData          String      @unique
+  passcode        String
+
+  status          PassStatus  @default(ACTIVE)
+
+  createdOffline  Boolean     @default(false)
+  synced          Boolean     @default(true)
+
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  estate          Estate      @relation(fields: [estateId], references: [id])
+  resident        User        @relation(fields: [residentId], references: [id])
+  entryLogs       EntryLog[]
+
+  @@map("visitor_passes")
+}
+
+enum PassStatus {
+  ACTIVE
+  USED
+  REVOKED
+}
+
+// ============================================
+// EMERGENCY PASSCODES
+// ============================================
+model EmergencyPasscode {
+  id             String              @id @default(cuid())
+  estateId       String
+  residentId     String
+  passcode       String              // 6-digit
+  status         EmergencyCodeStatus @default(ACTIVE)
+  creationMonth  Int                 // 1-12
+  creationYear   Int
+  expiresAt      DateTime            // +30 days from creation
+  usageCount     Int                 @default(0)
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  assignedLabel  String   @default("Visitor")
+lastAction     String?   // "ENTRY" | "EXIT" | null
+lastActionAt   DateTime?
+useCount       Int       @default(0)
+logs           EmergencyPasscodeLog[]
+
+  // Relations
+  estate         Estate              @relation(fields: [estateId], references: [id])
+  resident       User                @relation(fields: [residentId], references: [id])
+  usageLogs      EmergencyCodeUsage[]
+
+  @@map("emergency_passcodes")
+}
+
+enum EmergencyCodeStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
+}
+
+model EmergencyCodeUsage {
+  id          String            @id @default(cuid())
+  codeId      String
+  usedAt      DateTime          @default(now())
+  guardId     String?
+  note        String?
+
+  code        EmergencyPasscode @relation(fields: [codeId], references: [id])
+
+  @@map("emergency_code_usage")
+}
+
+
+// ── ADD THIS ENTIRE NEW MODEL ──
+model EmergencyPasscodeLog {
+  id           String   @id @default(cuid())  // also change uuid() to cuid() to match your style
+  passcodeId   String
+  action       String
+  guardId      String
+  timestamp    DateTime @default(now())
+  durationMins Int?
+
+  passcode  EmergencyPasscode @relation(fields: [passcodeId], references: [id])
+  guard     User              @relation("EmergencyGuardLogs", fields: [guardId], references: [id])
+
+  @@map("emergency_passcode_logs")
+}
+// ============================================
+// ENTRY LOGS
+// ============================================
+model EntryLog {
+  id            String       @id @default(cuid())
+  estateId      String
+  guardId       String?
+  passId        String?
+  residentId    String?
+  visitorName   String
+  hostName      String?
+  hostUnit      String?
+  entryMethod   EntryMethod
+  status        EntryStatus
+  deniedReason  String?
+  entryTime     DateTime?
+  exitTime      DateTime?
+  isExited      Boolean      @default(false)
+  loggedOffline Boolean      @default(false)
+  synced        Boolean      @default(true)
+  verifiedAt    DateTime     @default(now())
+
+  estate        Estate       @relation(fields: [estateId], references: [id])
+  guard         User?        @relation("GuardLogs", fields: [guardId], references: [id])
+  pass          VisitorPass? @relation(fields: [passId], references: [id])
+
+  @@map("entry_logs")
+}
+
+enum EntryMethod {
+  QR_CODE
+  PASSCODE
+  EMERGENCY_CODE
+}
+
+enum EntryStatus {
+  GRANTED
+  DENIED
+  EXITED
+}
+
+// ============================================
+// PANIC ALERTS
+// ============================================
+model PanicAlert {
+  id          String      @id @default(cuid())
+  estateId    String
+  residentId  String
+  status      AlertStatus @default(ACTIVE)
+  latitude    Float?
+  longitude   Float?
+  smsSent     Boolean     @default(false)
+  pushSent    Boolean     @default(false)
+  resolvedBy  String?
+  resolvedAt  DateTime?
+  note        String?
+  createdAt   DateTime    @default(now())
+
+  estate      Estate      @relation(fields: [estateId], references: [id])
+  resident    User        @relation(fields: [residentId], references: [id])
+
+  @@map("panic_alerts")
+}
+
+enum AlertStatus {
+  ACTIVE
+  ACKNOWLEDGED
+  RESOLVED
+  FALSE_ALARM
+}
+
+// ============================================
+// FORUM POSTS
+// ============================================
+model ForumPost {
+  id          String      @id @default(cuid())
+  estateId    String
+  authorId    String
+  title       String
+  description String
+  category    PostCategory
+  location    String?
+  photoUrl    String?
+  isAnonymous Boolean     @default(false)
+  status      PostStatus  @default(OPEN)
+  likesCount  Int         @default(0)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  estate      Estate      @relation(fields: [estateId], references: [id])
+  author      User        @relation(fields: [authorId], references: [id])
+  replies     ForumReply[]
+
+  @@map("forum_posts")
+}
+
+model ForumReply {
+  id        String    @id @default(cuid())
+  postId    String
+  authorId  String
+  content   String
+  createdAt DateTime  @default(now())
+
+  post      ForumPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author    User      @relation(fields: [authorId], references: [id])
+
+  @@map("forum_replies")
+}
+
+enum PostCategory {
+  SUSPICIOUS_ACTIVITY
+  BROKEN_INFRASTRUCTURE
+  LIGHTING_ISSUES
+  GATE_ACCESS_ISSUES
+  GENERAL_SECURITY
+  SUGGESTION
+}
+
+enum PostStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  CLOSED
+}
+
+// ============================================
+// OFFLINE SYNC KEYS (for guard offline QR verify)
+// ============================================
+model OfflineSyncKey {
+  id        String   @id @default(cuid())
+  estateId  String
+  keyData   String   // encrypted key bundle
+  version   Int      @default(1)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  estate    Estate   @relation(fields: [estateId], references: [id])
+
+  @@map("offline_sync_keys")
+}
